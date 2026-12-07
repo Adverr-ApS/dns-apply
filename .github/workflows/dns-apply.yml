@@ -1,0 +1,82 @@
+# Workflow til Adverr-ApS/dns-apply (ADR-004). Claude har ingen adgang til dette repo.
+# Secrets: MAINFRAME_READ_TOKEN og CF_READ_TOKEN (repo), CF_WRITE_TOKEN (environment "cloudflare").
+
+name: DNS apply
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: dns-apply
+  cancel-in-progress: false
+
+env:
+  # Låst kodeversion i mainframe. Ændres KUN af ejer.
+  SCRIPT_SHA: "87b652aabcc716afed6b975f400276554167faef"
+  # Zoner, som workflowet må ændre. Ændres KUN af ejer.
+  ALLOWED_ZONES: "adverr.dk adver.dk"
+  SOURCE_REPO: "Adverr-ApS/mainframe"
+
+jobs:
+  plan:
+    name: Plan (kun læsning)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      data_sha: ${{ steps.fetch.outputs.data_sha }}
+      plan_hash: ${{ steps.plan.outputs.plan_hash }}
+      changes: ${{ steps.plan.outputs.changes }}
+    steps:
+      - name: Hent låst kode og aktuelle dns-filer
+        id: fetch
+        env:
+          GH_TOKEN: ${{ secrets.MAINFRAME_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$SCRIPT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "SCRIPT_SHA er ikke sat korrekt"; exit 1; }
+          data_sha=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.sha" \
+            "https://api.github.com/repos/$SOURCE_REPO/commits/main")
+          [[ "$data_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "Kunne ikke finde main i mainframe"; exit 1; }
+          echo "data_sha=$data_sha" >> "$GITHUB_OUTPUT"
+          mkdir -p code data
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$SOURCE_REPO/tarball/$SCRIPT_SHA" \
+            | tar -xz -C code --strip-components=1 --no-wildcards-match-slash --wildcards '*/scripts/dns/dnsctl.py'
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$SOURCE_REPO/tarball/$data_sha" \
+            | tar -xz -C data --strip-components=1 --no-wildcards-match-slash --wildcards '*/dns/*.toml'
+          echo "Kode: $SCRIPT_SHA"
+          echo "Data: $data_sha"
+
+      - name: Beregn plan
+        id: plan
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_READ_TOKEN }}
+        run: python3 -I code/scripts/dns/dnsctl.py plan --dns-dir data/dns --allowed-zones "$ALLOWED_ZONES"
+
+  apply:
+    name: Udfør (kræver ejers godkendelse)
+    needs: plan
+    if: needs.plan.outputs.changes != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: cloudflare
+    steps:
+      - name: Hent præcis samme kode og data som planen
+        env:
+          GH_TOKEN: ${{ secrets.MAINFRAME_READ_TOKEN }}
+          DATA_SHA: ${{ needs.plan.outputs.data_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$DATA_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          mkdir -p code data
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$SOURCE_REPO/tarball/$SCRIPT_SHA" \
+            | tar -xz -C code --strip-components=1 --no-wildcards-match-slash --wildcards '*/scripts/dns/dnsctl.py'
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$SOURCE_REPO/tarball/$DATA_SHA" \
+            | tar -xz -C data --strip-components=1 --no-wildcards-match-slash --wildcards '*/dns/*.toml'
+
+      - name: Udfør den godkendte plan
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_WRITE_TOKEN }}
+          PLAN_HASH: ${{ needs.plan.outputs.plan_hash }}
+        run: python3 -I code/scripts/dns/dnsctl.py apply --dns-dir data/dns --allowed-zones "$ALLOWED_ZONES" --expect-hash "$PLAN_HASH"
