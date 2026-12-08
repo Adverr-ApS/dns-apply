@@ -16,7 +16,7 @@ env:
   # Låst kodeversion i mainframe. Ændres KUN af ejer.
   SCRIPT_SHA: "87b652aabcc716afed6b975f400276554167faef"
   # Zoner, som workflowet må ændre. Ændres KUN af ejer.
-  ALLOWED_ZONES: "adverr.dk adver.dk"
+  ALLOWED_ZONES: "adverr.dk adver.dk martinmoltipsen.dk"
   SOURCE_REPO: "Adverr-ApS/mainframe"
 
 jobs:
